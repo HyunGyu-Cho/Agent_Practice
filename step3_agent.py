@@ -26,6 +26,7 @@ def make_audit(user_id: str):
             "name": request.tool_call["name"],
             "args": request.tool_call["args"],
             "result": result.content,
+            "status": result.status,
             "duration_ms": round((time.perf_counter() - start) * 1000, 1),
         })
         return result
