@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 
 from llm import get_llm
 
+# LLM 답변 틀
 class InquiryCategory(BaseModel):
     category: Literal["결제거절", "환불", "계정"] = Field(
         description="손님 문의 유형. 셋 중 하나만 고른다."
@@ -19,19 +20,21 @@ SYSTEM_PROMPT = """너는 돈워리 결제 서비스의 문의 분류 담당자�
 reason에는 판단 근거를 한국어 한 문장으로 쓴다."""
 
 prompt = ChatPromptTemplate.from_messages([
-    ("system", SYSTEM_PROMPT), # tuple
-    ("human", "손님 문의: {inquiry}"),
+    ("system", SYSTEM_PROMPT), # tuple, 시스템이 주는 규칙이라는 역할
+    ("human", "손님 문의: {inquiry}"), # tuple, 사람이 한 말이라는 역할 표시, {inquiry} 는 나중에 채울 빈칸
 ])
 
 # 일반 LLM을 감싸서 "답을 이 틀로 받는 LLM"으로 바꾼다.
 # 보낼 때: 스키마 같이 보내기
 # 받을 때: Pydantic으로 검사해서 객체로 바꾸기
 # | 는 LangChain에서 앞의 결과를 뒤로 넘긴다는 뜻
+# 즉, Classifier는 프롬프트, llm.py가 준 LLM, 답변 틀을 하나로 조립한 부품
 classifier  = prompt | get_llm().with_structured_output(InquiryCategory)
 
 # 문법설명
 # inquiry:str 은 매개변수의 타입 표시
 # -> InquiryCategory 는 반환 타입 표시
+# classify()는 바깥에 공개하는 기능. 다른 파일은 안쪽 구조를 몰라도 이 함수만 부르면 된다
 def classify(inquiry: str) -> InquiryCategory:
     return classifier.invoke({"inquiry": inquiry})
 

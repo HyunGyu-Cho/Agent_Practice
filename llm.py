@@ -11,6 +11,7 @@ def get_llm():
 
 if __name__ == "__main__":
     llm = get_llm()
+    
     # llm.invoke(): LLM을 한 번 호출한다
     reply = llm.invoke("너는 돈워리 결제 문의 도우미야. 한 문장으로 자기소개 해 줘")
     print(type(reply).__name__)
