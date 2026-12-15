@@ -1,0 +1,7 @@
+# Python 3.14 / 설치: pip install -r requirements.txt
+# 코드가 직접 import하는 패키지만 적는다. 나머지(httpx, ollama 등)는 이것들이 알아서 같이 설치한다.
+langchain-core==1.9.5
+langchain-ollama==1.2.0
+pydantic==2.14.4
+python-dotenv==1.2.4
+rich==15.0.0
