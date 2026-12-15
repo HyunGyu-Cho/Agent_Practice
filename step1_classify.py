@@ -1,0 +1,49 @@
+from typing import Literal
+
+from langchain_core.prompts import ChatPromptTemplate
+from pydantic import BaseModel, Field
+
+from llm import get_llm
+
+class InquiryCategory(BaseModel):
+    category: Literal["결제거절", "환불", "계정"] = Field(
+        description="손님 문의 유형. 셋 중 하나만 고른다."
+    )
+    reason: str = Field(description="그렇게 판단한 이유를 한 문장으로 쓴다.")
+
+SYSTEM_PROMPT = """너는 돈워리 결제 서비스의 문의 분류 담당자다.
+손님 문의를 아래 셋 중 하나로 분류한다.
+- 결제거절: 결제가 안 됐거나, 막혔거나, 보류된 이유를 묻는 문의
+- 환불: 이미 된 결제를 취소하거나 돈을 돌려받고 싶다는 문의
+- 계정: 로그인, 비밀번호, 회원정보, 본인인증에 관한 문의
+reason에는 판단 근거를 한국어 한 문장으로 쓴다."""
+
+prompt = ChatPromptTemplate.from_messages([
+    ("system", SYSTEM_PROMPT), # tuple
+    ("human", "손님 문의: {inquiry}"),
+])
+
+# 일반 LLM을 감싸서 "답을 이 틀로 받는 LLM"으로 바꾼다.
+# 보낼 때: 스키마 같이 보내기
+# 받을 때: Pydantic으로 검사해서 객체로 바꾸기
+# | 는 LangChain에서 앞의 결과를 뒤로 넘긴다는 뜻
+classifier  = prompt | get_llm().with_structured_output(InquiryCategory)
+
+# 문법설명
+# inquiry:str 은 매개변수의 타입 표시
+# -> InquiryCategory 는 반환 타입 표시
+def classify(inquiry: str) -> InquiryCategory:
+    return classifier.invoke({"inquiry": inquiry})
+
+if __name__ == "__main__":
+    samples = [
+        "어제 결제가 왜 거절됐어요?",
+        "지난주에 산 거 환불해 주세요",
+        "비밀번호를 잊어버렸어요",
+    ]
+
+    for text in samples:
+        result = classify(text)
+
+        # 문자열 앞에 f 를 붙이면 {} 안에 변수를 넣을 수 있다
+        print(f"{text} → {result.category} ({result.reason})")
