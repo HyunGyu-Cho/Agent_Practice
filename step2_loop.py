@@ -13,6 +13,7 @@ llm_with_tools = get_llm().bind_tools(tools)
 
 TOOLS_BY_NAME = {t.name: t for t in tools}
 MAX_STEPS = 5
+CALL_LOG = []
 
 
 def run_agent(question: str) -> str:
@@ -33,6 +34,7 @@ def run_agent(question: str) -> str:
                 result = f"{call['name']}라는 도구는 없습니다."
             else:
                 tool = TOOLS_BY_NAME[call["name"]]
+                CALL_LOG.append({"name": call["name"], "args": call["args"]})
                 result = tool.invoke(call["args"])
 
             print(f"[{step}단계] 코드 실행 결과: {result}")
