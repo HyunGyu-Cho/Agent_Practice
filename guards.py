@@ -2,6 +2,9 @@ import re
 
 HANGUL = re.compile(r"[가-힣]")
 LATIN = re.compile(r"[A-Za-z]")
+# 행동을 약속만 하는 1인칭 표현: 요청서 없이 이 말로 끝나면 손님은 아무 일도 안 일어난 채 기다리게 된다
+PROMISE_PHRASES = ["확인해 보겠", "확인해보겠", "확인하겠", "조회해 보겠", "조회해보겠", "조회하겠",
+                   "알아보겠", "알아봐 드리겠", "도와드리겠", "진행하겠", "처리하겠", "요청하겠"]
 
 
 def is_korean(text: str) -> bool:
@@ -13,6 +16,11 @@ def is_korean(text: str) -> bool:
     return hangul / (hangul + latin) >= 0.5
 
 
+def promise_phrases_in(text: str) -> list[str]:
+    # 답에 들어 있는 약속 표현을 실제로 찾은 그대로 돌려준다 (없으면 빈 목록)
+    return [p for p in PROMISE_PHRASES if p in text]
+
+
 if __name__ == "__main__":
     samples = [
         "결제가 거절된 이유는 해외 접속입니다. P-1001 결제는 BLOCKED 상태예요.",
@@ -22,3 +30,6 @@ if __name__ == "__main__":
     ]
     for s in samples:
         print(is_korean(s), "|", s)
+    print()
+    for s in ["먼저 결제 내역을 확인해 보겠습니다.", "본인 인증 후 다시 결제해 보세요."]:
+        print(promise_phrases_in(s), "|", s)
