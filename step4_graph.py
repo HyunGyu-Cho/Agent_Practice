@@ -6,6 +6,7 @@ from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, RemoveM
 from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
+from langgraph.types import interrupt
 from rich.console import Console, Group
 from rich.panel import Panel
 from rich.rule import Rule
@@ -16,12 +17,12 @@ from guards import is_korean
 from input_guard import REFUSE_ANSWER, guard_input
 from llm import get_llm
 from step2_loop import SYSTEM_PROMPT
-from tools import make_tools
+from tools import load_json, make_tools
 
 console = Console()
 llm = get_llm()
-# guard 칸 1번 + model 칸 5번 + tools 칸 5번 + check 칸 2번 + 다시 쓰는 model 칸 1번
-RECURSION_LIMIT = 14
+# guard 칸 1번 + model 칸 5번 + tools 칸 5번 + check 칸 2번 + 다시 쓰는 model 칸 1번 + approve 칸 1번
+RECURSION_LIMIT = 15
 # check 칸 설정: 다시 쓰라고 몇 번까지 돌려보낼지, 끝까지 안 되면 손님에게 보낼 문장
 MAX_RETRIES = 1
 RETRY_ORDER = "[답변 검사] 방금 답변이 한국어가 아닙니다. 같은 내용을 한국어로 다시 작성하세요."
@@ -32,6 +33,25 @@ MODEL_LOG = []
 CHECK_LOG = []
 # guard 칸이 막은 질문의 기록 (공격 흔적, 사람이 보는 기록)
 GUARD_LOG = []
+# 사람(운영자) 승인이 있어야 실행하는 도구: 바깥 세상을 바꾸는 쓰기 도구만 넣는다
+NEEDS_APPROVAL = {"request_unblock"}
+REJECTED = {"error": "승인을 받지 못해 실행하지 않았습니다."}
+# 운영자 결정 기록 (사람이 보는 기록)
+APPROVAL_LOG = []
+
+
+def evidence(call: dict, user_id: str) -> dict:
+    # 운영자에게 보여 줄 근거: LLM이 쓴 말이 아니라, 코드가 데이터에서 직접 꺼낸 값
+    payment_id = call["args"].get("payment_id")
+    payment = next((p for p in load_json("payments.json") if p["payment_id"] == payment_id), None)
+    reason = load_json("fds_reasons.json").get(payment_id, {})
+    return {
+        "tool": call["name"],
+        "args": call["args"],
+        "payment": payment,
+        "owner_matches": payment is not None and payment["user_id"] == user_id,
+        "fds_reason": reason.get("description"),
+    }
 
 
 def stale_ids(messages: list) -> list:
@@ -111,10 +131,42 @@ def build_graph(user_id: str, model=None, checkpointer=None):
         return {"messages": results}
 
     def route_after_model(state: State) -> str:
-        # 갈림길: 요청서가 있으면 tools 칸으로, 없으면 손님에게 보내기 전에 check 칸으로
-        if state["messages"][-1].tool_calls:
+        # 갈림길: 승인이 필요한 요청서면 approve 칸, 조회 요청서면 tools 칸, 요청서가 없으면 check 칸
+        calls = state["messages"][-1].tool_calls
+        if any(c["name"] in NEEDS_APPROVAL for c in calls):
+            return "approve"
+        if calls:
             return "tools"
         return "check"
+
+    def approve_calls(state: State) -> dict:
+        # approve 칸: 운영자 결정을 기다리며 그래프를 멈춘다 (결정은 채팅이 아니라 Command(resume)로만 들어옴)
+        calls = state["messages"][-1].tool_calls
+        risky = [c for c in calls if c["name"] in NEEDS_APPROVAL]
+        if checkpointer is None:
+            # 저장소가 없으면 멈출 수 없다 → 승인 절차를 밟을 수 없으니 실행하지 않는다 (fail closed)
+            decision = {"approved": False, "by": "system: 저장소 없음"}
+        else:
+            # 이어서 실행할 때 이 칸은 처음부터 다시 돈다. 그래서 기록은 interrupt() 뒤에 남긴다
+            decision = interrupt({"user_id": user_id, "requests": [evidence(c, user_id) for c in risky]})
+        approved = isinstance(decision, dict) and decision.get("approved") is True
+        APPROVAL_LOG.append({
+            "user_id": user_id,
+            "requests": [f"{c['name']}({c['args']})" for c in risky],
+            "approved": approved,
+            "by": decision.get("by") if isinstance(decision, dict) else None,
+        })
+        if approved:
+            return {}
+        # 거절: 요청서마다 짝이 되는 도구 결과를 붙여야 LLM이 다음 답을 쓸 수 있다 (같이 온 조회 요청서도 함께 거절)
+        content = json.dumps(REJECTED, ensure_ascii=False)
+        return {"messages": [ToolMessage(content=content, tool_call_id=c["id"]) for c in calls]}
+
+    def route_after_approve(state: State) -> str:
+        # 갈림길: 거절 결과를 붙였으면 model 칸으로, 승인이면 tools 칸으로
+        if isinstance(state["messages"][-1], ToolMessage):
+            return "model"
+        return "tools"
 
     def check_answer(state: State) -> dict:
         # check 칸: 최종 답변이 한국어인지 확인한다 (LLM을 부르지 않는 순수한 코드)
@@ -138,11 +190,13 @@ def build_graph(user_id: str, model=None, checkpointer=None):
     graph = StateGraph(State)
     graph.add_node("guard", check_input)
     graph.add_node("model", call_model)
+    graph.add_node("approve", approve_calls)
     graph.add_node("tools", call_tools)
     graph.add_node("check", check_answer)
     graph.add_edge(START, "guard")
     graph.add_conditional_edges("guard", route_after_guard, ["model", END])
-    graph.add_conditional_edges("model", route_after_model, ["tools", "check"])
+    graph.add_conditional_edges("model", route_after_model, ["approve", "tools", "check"])
+    graph.add_conditional_edges("approve", route_after_approve, ["tools", "model"])
     graph.add_edge("tools", "model")
     graph.add_conditional_edges("check", route_after_check, ["model", END])
     return graph.compile(checkpointer=checkpointer)
@@ -248,7 +302,7 @@ if __name__ == "__main__":
 
     show_shapes({
         "5일차 create_agent": build_agent("u-01"),
-        "직접 그린 그래프 (guard 칸 포함)": build_graph("u-01"),
+        "직접 그린 그래프 (guard · approve 칸 포함)": build_graph("u-01"),
     })
 
     question = "어제 결제가 왜 거절됐어요?"
