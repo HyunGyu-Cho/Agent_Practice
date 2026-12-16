@@ -1,4 +1,5 @@
 {
   "P-1001": {"rule": "LOCATION_MISMATCH", "description": "평소 이용 지역과 다른 해외 접속에서 결제가 시도됨", "action": "본인 인증 후 재결제 가능"},
+  "P-1004": {"rule": "AMOUNT_SPIKE", "description": "평소 결제 금액보다 훨씬 큰 결제가 시도됨", "action": "고객센터 확인 후 해제"},
   "P-2001": {"rule": "HIGH_AMOUNT_NIGHT", "description": "새벽 시간대 고액 결제", "action": "고객센터 확인 후 해제"}
 }
