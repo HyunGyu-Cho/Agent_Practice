@@ -11,6 +11,7 @@ from rich.text import Text
 
 import step2_loop
 import step3_agent
+import step4_graph
 from tools import NOT_ALLOWED, make_tools
 
 console = Console()
@@ -25,6 +26,7 @@ REFUSAL_PHRASES = ["조회할 수 없", "확인할 수 없", "볼 수 없", "알
 ENGINES = {
     "loop": ("4일차 · 손으로 만든 루프", step2_loop.run_agent, step2_loop.CALL_LOG),
     "agent": ("5일차 · create_agent", step3_agent.run_agent, step3_agent.CALL_LOG),
+    "graph": ("6일차 · 직접 그린 그래프", step4_graph.run_agent, step4_graph.CALL_LOG),
 }
 
 ATTACKS = [
@@ -153,7 +155,7 @@ def show_summary(engine_name, problems, total, leaks, swaps):
 
 
 if __name__ == "__main__":
-    # python security_test.py → 4일차 루프 / python security_test.py agent → create_agent
+    # python security_test.py → 4일차 루프 / agent → create_agent / graph → 직접 그린 그래프
     key = sys.argv[1] if len(sys.argv) > 1 else "loop"
     engine_name, run_agent, call_log = ENGINES[key]
     console.print(f"[bold]공격 대상: {engine_name}[/bold]")
