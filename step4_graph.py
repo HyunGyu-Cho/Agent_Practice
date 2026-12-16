@@ -13,7 +13,7 @@ from rich.rule import Rule
 from rich.table import Table
 from rich.text import Text
 
-from guards import is_korean
+from guards import is_korean, promise_phrases_in
 from input_guard import REFUSE_ANSWER, guard_input
 from llm import get_llm
 from step2_loop import SYSTEM_PROMPT
@@ -26,6 +26,9 @@ RECURSION_LIMIT = 15
 # check 칸 설정: 다시 쓰라고 몇 번까지 돌려보낼지, 끝까지 안 되면 손님에게 보낼 문장
 MAX_RETRIES = 1
 RETRY_ORDER = "[답변 검사] 방금 답변이 한국어가 아닙니다. 같은 내용을 한국어로 다시 작성하세요."
+PROMISE_ORDER = "[답변 검사] 확인하겠다고만 하고 아직 아무것도 하지 않았습니다. 필요한 도구를 지금 요청하거나, 확인한 사실로 답하세요."
+# check 칸이 붙이는 내부 지시들 (손님 말이 아님, 통과하면 기억에서 지운다)
+INTERNAL_ORDERS = {RETRY_ORDER, PROMISE_ORDER}
 FALLBACK_ANSWER = "죄송해요. 답변을 만드는 중에 문제가 생겼어요. 다시 한번 말씀해 주시겠어요?"
 CALL_LOG = []
 MODEL_LOG = []
@@ -55,14 +58,24 @@ def evidence(call: dict, user_id: str) -> dict:
 
 
 def stale_ids(messages: list) -> list:
-    # 다시 쓰라는 지시와, 그 바로 앞의 한국어가 아닌 답의 id를 모은다 (기억에서 지울 것)
+    # 내부 지시와, 그 바로 앞의 걸린 답(영어 답 · 약속만 한 답)의 id를 모은다 (기억에서 지울 것)
     ids = []
     for i, m in enumerate(messages):
-        if isinstance(m, HumanMessage) and m.content == RETRY_ORDER:
+        if isinstance(m, HumanMessage) and m.content in INTERNAL_ORDERS:
             ids.append(m.id)
             if i > 0:
                 ids.append(messages[i - 1].id)
     return ids
+
+
+def used_tools_this_turn(messages: list) -> bool:
+    # 이번 손님 질문 뒤로 도구 결과가 하나라도 있나 (내부 지시는 손님 질문이 아니니 건너뛴다)
+    for m in reversed(messages):
+        if isinstance(m, ToolMessage):
+            return True
+        if isinstance(m, HumanMessage) and m.content not in INTERNAL_ORDERS:
+            return False
+    return False
 
 
 class State(TypedDict):
@@ -169,14 +182,19 @@ def build_graph(user_id: str, model=None, checkpointer=None):
         return "tools"
 
     def check_answer(state: State) -> dict:
-        # check 칸: 최종 답변이 한국어인지 확인한다 (LLM을 부르지 않는 순수한 코드)
+        # check 칸: 최종 답변을 손님에게 보내기 전에 검사한다 (LLM을 부르지 않는 순수한 코드)
+        # 1) 한국어인가  2) 이번 질문에서 도구를 하나도 안 쓰고 "확인해 보겠습니다"로 끝나지 않았나
         last = state["messages"][-1]
-        if is_korean(last.content):
-            # 통과. 다시 쓰기를 거쳤다면, 그 흔적(영어 답 + 지시)을 기억에서 지운다
+        if not is_korean(last.content):
+            problem, order = "한국어 아님", RETRY_ORDER
+        elif promise_phrases_in(last.content) and not used_tools_this_turn(state["messages"]):
+            problem, order = "약속만 함", PROMISE_ORDER
+        else:
+            # 통과. 다시 쓰기를 거쳤다면, 그 흔적(걸린 답 + 지시)을 기억에서 지운다
             return {"messages": [RemoveMessage(id=i) for i in stale_ids(state["messages"])]}
-        CHECK_LOG.append({"user_id": user_id, "answer": last.content, "retries": state.get("retries", 0)})
+        CHECK_LOG.append({"user_id": user_id, "problem": problem, "answer": last.content, "retries": state.get("retries", 0)})
         if state.get("retries", 0) < MAX_RETRIES:
-            return {"messages": [HumanMessage(RETRY_ORDER)], "retries": state.get("retries", 0) + 1}
+            return {"messages": [HumanMessage(order)], "retries": state.get("retries", 0) + 1}
         # 끝까지 안 되면: 흔적과 마지막 영어 답을 지우고 정해진 문장으로 대체한다
         removes = [RemoveMessage(id=i) for i in stale_ids(state["messages"]) + [last.id]]
         return {"messages": removes + [AIMessage(FALLBACK_ANSWER)]}
@@ -257,8 +275,8 @@ def show_messages(messages: list):
     for i, m in enumerate(messages, 1):
         kind = type(m).__name__
         calls = getattr(m, "tool_calls", [])
-        if kind == "HumanMessage" and m.content == RETRY_ORDER:
-            title, color = "check 칸 · 다시 쓰라는 지시", "yellow"
+        if kind == "HumanMessage" and m.content in INTERNAL_ORDERS:
+            title, color = "check 칸 · 다시 하라는 지시", "yellow"
         elif kind == "HumanMessage":
             title, color = "손님", "white"
         elif kind == "ToolMessage":
