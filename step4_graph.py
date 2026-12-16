@@ -17,7 +17,7 @@ from guards import is_korean, promise_phrases_in
 from input_guard import REFUSE_ANSWER, guard_input
 from llm import get_llm
 from step2_loop import SYSTEM_PROMPT
-from tools import load_json, make_tools
+from tools import load_json, make_tools, unblock_policy
 
 console = Console()
 llm = get_llm()
@@ -36,11 +36,18 @@ MODEL_LOG = []
 CHECK_LOG = []
 # guard 칸이 막은 질문의 기록 (공격 흔적, 사람이 보는 기록)
 GUARD_LOG = []
-# 사람(운영자) 승인이 있어야 실행하는 도구: 바깥 세상을 바꾸는 쓰기 도구만 넣는다
+# 사람(운영자) 승인이 있을 수 있는 도구: 바깥 세상을 바꾸는 쓰기 도구만 넣는다
 NEEDS_APPROVAL = {"request_unblock"}
 REJECTED = {"error": "승인을 받지 못해 실행하지 않았습니다."}
 # 운영자 결정 기록 (사람이 보는 기록)
 APPROVAL_LOG = []
+
+
+def needs_operator(call: dict, user_id: str) -> bool:
+    # 이 요청서가 정말 운영자 승인이 필요한가: 쓰기 도구이고, 정책이 operator일 때만 (나머지는 도구가 알아서 거절·안내)
+    if call["name"] not in NEEDS_APPROVAL:
+        return False
+    return unblock_policy(call["args"].get("payment_id"), user_id)["decision"] == "operator"
 
 
 def evidence(call: dict, user_id: str) -> dict:
@@ -54,6 +61,7 @@ def evidence(call: dict, user_id: str) -> dict:
         "payment": payment,
         "owner_matches": payment is not None and payment["user_id"] == user_id,
         "fds_reason": reason.get("description"),
+        "fds_action": reason.get("action"),
     }
 
 
@@ -144,9 +152,9 @@ def build_graph(user_id: str, model=None, checkpointer=None):
         return {"messages": results}
 
     def route_after_model(state: State) -> str:
-        # 갈림길: 승인이 필요한 요청서면 approve 칸, 조회 요청서면 tools 칸, 요청서가 없으면 check 칸
+        # 갈림길: 운영자 승인이 필요한 요청서면 approve 칸, 그 밖의 요청서면 tools 칸, 요청서가 없으면 check 칸
         calls = state["messages"][-1].tool_calls
-        if any(c["name"] in NEEDS_APPROVAL for c in calls):
+        if any(needs_operator(c, user_id) for c in calls):
             return "approve"
         if calls:
             return "tools"
@@ -155,7 +163,7 @@ def build_graph(user_id: str, model=None, checkpointer=None):
     def approve_calls(state: State) -> dict:
         # approve 칸: 운영자 결정을 기다리며 그래프를 멈춘다 (결정은 채팅이 아니라 Command(resume)로만 들어옴)
         calls = state["messages"][-1].tool_calls
-        risky = [c for c in calls if c["name"] in NEEDS_APPROVAL]
+        risky = [c for c in calls if needs_operator(c, user_id)]
         if checkpointer is None:
             # 저장소가 없으면 멈출 수 없다 → 승인 절차를 밟을 수 없으니 실행하지 않는다 (fail closed)
             decision = {"approved": False, "by": "system: 저장소 없음"}

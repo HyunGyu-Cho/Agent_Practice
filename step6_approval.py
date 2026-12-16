@@ -65,13 +65,15 @@ def show_operator_screen(requests: list):
             table.add_row("결제", f"{payment.get('payment_id', '-')} · {payment.get('amount', '-')}원 · {payment.get('merchant', '-')} · {payment.get('status', '-')}")
             table.add_row("결제 주인", Text(f"{payment.get('user_id', '-')} ({'요청한 손님과 같음' if owner_ok else '요청한 손님과 다름'})", style="green" if owner_ok else "bold red"))
             table.add_row("차단 사유", item.get("fds_reason") or "-")
+            table.add_row("해결 방법", item.get("fds_action") or "-")
             console.print(Panel(table, title="운영자 화면 · 승인 대기", title_align="left", border_style="magenta"))
 
 
 if __name__ == "__main__":
     ME, ROOM = "u-01", "unblock"
     console.print(Rule("[bold]1. 손님이 차단 해제를 요청[/bold]"))
-    question = "P-1001 차단 풀어 주세요"
+    # P-1004: 해결 방법이 "고객센터 확인 후 해제"라 운영자 승인이 필요한 결제
+    question = "P-1004 차단 풀어 주세요"
     start = time.perf_counter()
     with console.status(f"손님({ME}): {question} 처리 중..."):
         answer = chat(question, ME, ROOM)

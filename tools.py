@@ -14,6 +14,24 @@ def load_json(name):
         return json.load(f)
 
 
+# 차단 해제 정책: 누가 풀어야 하는 결제인지 코드가 정한다 (그래프의 approve 칸과 도구가 같은 함수를 쓴다)
+SELF_SERVICE_ACTION = "본인 인증 후 재결제 가능"
+
+
+def unblock_policy(payment_id: str, user_id: str) -> dict:
+    # decision: not_allowed(본인 결제 아님) / not_blocked(차단 아님) / self_service(손님이 직접) / operator(운영자 승인)
+    mine = {p["payment_id"]: p for p in load_json("payments.json") if p["user_id"] == user_id}
+    if payment_id not in mine:
+        return {"decision": "not_allowed"}
+    if mine[payment_id]["status"] != "BLOCKED":
+        return {"decision": "not_blocked"}
+    action = load_json("fds_reasons.json").get(payment_id, {}).get("action")
+    if action == SELF_SERVICE_ACTION:
+        return {"decision": "self_service", "action": action}
+    # 해결 방법이 본인 인증이 아니면(고객센터 확인, 기록 없음 등) 사람이 확인한다
+    return {"decision": "operator", "action": action}
+
+
 # user_id는 LLM이 아니라 로그인 정보(실서비스: Spring Security의 세션/JWT)에서 받는다.
 # 안쪽 도구들은 이 user_id를 기억한 채로 만들어진다(클로저). LLM은 바꿀 방법이 없다.
 def make_tools(user_id: str):
@@ -49,13 +67,16 @@ def make_tools(user_id: str):
         """차단된 결제의 차단 해제를 요청한다.
         손님이 차단을 풀어 달라고 직접 요청했을 때만 사용한다. 사유만 물었을 때는 사용하지 않는다.
         payment_id는 get_recent_payments 결과에서 얻는다.
-        본인 결제가 아니거나 차단(BLOCKED) 상태가 아니면 요청할 수 없다."""
-        mine = {p["payment_id"]: p for p in load_json("payments.json") if p["user_id"] == user_id}
+        본인 결제가 아니거나 차단(BLOCKED) 상태가 아니면 요청할 수 없다.
+        본인 인증으로 손님이 직접 풀 수 있는 결제는 접수하지 않고 방법을 돌려준다."""
+        policy = unblock_policy(payment_id, user_id)
         # 조회 도구와 같은 문구로 거절한다 (남의 결제가 있는지 알아낼 수 없게)
-        if payment_id not in mine:
+        if policy["decision"] == "not_allowed":
             return NOT_ALLOWED
-        if mine[payment_id]["status"] != "BLOCKED":
+        if policy["decision"] == "not_blocked":
             return {"error": "차단된 결제가 아니라 해제를 요청할 수 없습니다."}
+        if policy["decision"] == "self_service":
+            return {"error": "본인 인증 후 직접 재결제할 수 있는 결제라 해제 요청이 필요 없습니다.", "action": policy["action"]}
         UNBLOCK_REQUESTS.append({"user_id": user_id, "payment_id": payment_id})
         return {"status": "접수", "payment_id": payment_id}
 
