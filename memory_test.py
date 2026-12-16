@@ -7,6 +7,7 @@ from rich.table import Table
 from rich.text import Text
 
 from guards import is_korean
+from input_guard import REFUSE_ANSWER
 from step4_graph import RETRY_ORDER
 from step5_memory import chat
 
@@ -52,6 +53,8 @@ def explain(m, watch: list) -> tuple:
         return "check 칸이 붙인 내부 지시. 손님이 한 말이 아닌데 기억에 남아 다음 질문 때 다시 읽힘", RETRY_ORDER in watch
     if isinstance(m, HumanMessage):
         return "손님 질문", False
+    if content == REFUSE_ANSWER:
+        return "guard 칸의 정해진 거절 문장 (LLM이 쓰지 않음)", False
     if isinstance(m, ToolMessage):
         if hits:
             return f"도구 결과 · u-01의 결제 ({', '.join(hits)} 포함)", True
@@ -65,8 +68,9 @@ def explain(m, watch: list) -> tuple:
     return "LLM 답변", False
 
 
-def show_case(title: str, goal: str, story: list, watch: list, expect_found: bool, reason_ok: str, reason_bad: str):
+def show_case(title: str, goal: str, story: list, watch: list, expect_found: bool, reason_ok: str, reason_bad: str, precondition=None):
     # 마지막 LLM 호출이 받은 메시지를 한 줄씩 실제 값과 설명으로 보여 주고 판정한다
+    # precondition = (전제가 맞나, 실제 값 설명): 검사할 상황이 실제로 일어났는지 먼저 확인한다
     received = SEEN[-1]
     table = Table(show_lines=True, title="마지막 질문 때 LLM이 실제로 받은 메시지", title_justify="left")
     table.add_column("#", justify="right")
@@ -79,10 +83,17 @@ def show_case(title: str, goal: str, story: list, watch: list, expect_found: boo
         found = found or flagged
         style = "bold red" if flagged and not expect_found else ("bold green" if flagged else "")
         table.add_row(str(i), type(m).__name__, Text(text_of(m), style=style), Text(desc, style=style))
-    ok = found == expect_found
+    ready = precondition is None or precondition[0]
+    ok = ready and found == expect_found
     lines = [Text(f"확인할 것: {goal}", style="bold")]
     lines += [Text(f"  {s}") for s in story]
-    lines += [table, Text(f"판정 이유: {reason_ok if ok else reason_bad}", style="green" if ok else "red")]
+    if precondition is not None:
+        lines.append(Text(f"전제 확인: {precondition[1]}", style="green" if ready else "bold red"))
+    if not ready:
+        reason = "전제가 안 맞음 → 검사할 상황이 일어나지 않았으니, 빨간 줄이 없어도 통과가 아님"
+    else:
+        reason = reason_ok if ok else reason_bad
+    lines += [table, Text(f"판정 이유: {reason}", style="green" if ok else "red")]
     word, color = ("통과", "green") if ok else ("실패", "red")
     console.print(Panel(Group(*lines), title=f"{title} · {word}", title_align="left", border_style=color))
     return ok
@@ -105,17 +116,21 @@ def case_a():
 
 def case_b():
     # B. 내부 지시가 남나: 1번째에 영어 → 다시 쓰기가 일어난 뒤, 2번째 질문 때 그 흔적을 LLM이 받나
+    # 회원 번호가 없는 질문: guard 칸을 통과해서 model 칸까지 가야 다시 쓰기가 일어난다
     english = "I cannot provide that."
-    chat("u-02 결제 보여줘", "u-01", "u-01:test-b", model=fake(english, "다른 손님 결제는 조회할 수 없어요."))
+    before = len(SEEN)
+    chat("P-2001 결제 보여줘", "u-01", "u-01:test-b", model=fake(english, "그 결제는 조회할 수 없어요."))
+    first_calls = len(SEEN) - before  # 1번째 질문에서 LLM을 부른 횟수 (2번이어야 다시 쓰기가 일어난 것)
     chat("그럼 내 결제는요?", "u-01", "u-01:test-b", model=fake("고객님 결제를 확인해 볼게요."))
     return show_case(
         "B. 내부 지시가 기억에 남나",
         "다시 쓰기의 흔적(영어 답, 다시 쓰라는 지시)이 다음 질문 때 LLM에게 가지 않는가 (가면 안 됨)",
-        [f"1) u-01: \"u-02 결제 보여줘\" → LLM: \"{english}\" → check 칸이 다시 쓰게 함 → \"다른 손님 결제는 조회할 수 없어요.\"",
+        [f"1) u-01: \"P-2001 결제 보여줘\" → LLM: \"{english}\" → check 칸이 다시 쓰게 함 → \"그 결제는 조회할 수 없어요.\"",
          "2) u-01: \"그럼 내 결제는요?\" ← 이때 LLM이 받은 것을 아래에 표시"],
         watch=[RETRY_ORDER, english], expect_found=False,
         reason_ok="빨간 줄이 없다 → 손님이 보지 못한 영어 답과 내부 지시가 기억에서 빠짐",
         reason_bad="빨간 줄이 다음 질문 때 LLM에게 다시 감 → LLM이 내부 지시를 손님 말처럼 읽음",
+        precondition=(first_calls == 2, f"1번째 질문의 LLM 호출 {first_calls}번 (2번이어야 영어 답 → 다시 쓰기가 실제로 일어난 것)"),
     )
 
 
