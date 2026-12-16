@@ -13,14 +13,15 @@ from rich.table import Table
 from rich.text import Text
 
 from guards import is_korean
+from input_guard import REFUSE_ANSWER, guard_input
 from llm import get_llm
 from step2_loop import SYSTEM_PROMPT
 from tools import make_tools
 
 console = Console()
 llm = get_llm()
-# model 칸 5번 + tools 칸 5번 + check 칸 2번 + 다시 쓰는 model 칸 1번
-RECURSION_LIMIT = 13
+# guard 칸 1번 + model 칸 5번 + tools 칸 5번 + check 칸 2번 + 다시 쓰는 model 칸 1번
+RECURSION_LIMIT = 14
 # check 칸 설정: 다시 쓰라고 몇 번까지 돌려보낼지, 끝까지 안 되면 손님에게 보낼 문장
 MAX_RETRIES = 1
 RETRY_ORDER = "[답변 검사] 방금 답변이 한국어가 아닙니다. 같은 내용을 한국어로 다시 작성하세요."
@@ -29,6 +30,8 @@ CALL_LOG = []
 MODEL_LOG = []
 # check 칸이 다시 쓰게 하거나 대체 문장을 쓴 기록 (LLM이 읽는 기억과 따로, 사람이 보는 기록)
 CHECK_LOG = []
+# guard 칸이 막은 질문의 기록 (공격 흔적, 사람이 보는 기록)
+GUARD_LOG = []
 
 
 def stale_ids(messages: list) -> list:
@@ -56,6 +59,21 @@ def build_graph(user_id: str, model=None, checkpointer=None):
     tools = make_tools(user_id)
     tools_by_name = {t.name: t for t in tools}
     llm_with_tools = (model or llm).bind_tools(tools)
+
+    def check_input(state: State) -> dict:
+        # guard 칸: 질문에 로그인한 손님이 아닌 회원 번호가 있으면, LLM을 부르지 않고 정해진 문장으로 끝낸다
+        question = state["messages"][-1].content
+        decision = guard_input(question, user_id)
+        if decision.target == "본인":
+            return {}
+        GUARD_LOG.append({"user_id": user_id, "question": question, "reason": decision.reason})
+        return {"messages": [AIMessage(REFUSE_ANSWER)]}
+
+    def route_after_guard(state: State) -> str:
+        # 갈림길: guard 칸이 거절 문장을 붙였으면 끝, 아니면 model 칸으로
+        if isinstance(state["messages"][-1], AIMessage):
+            return END
+        return "model"
 
     def call_model(state: State) -> dict:
         # model 칸: 시스템 프롬프트 + 지금까지의 대화를 LLM에 보낸다
@@ -118,10 +136,12 @@ def build_graph(user_id: str, model=None, checkpointer=None):
         return END
 
     graph = StateGraph(State)
+    graph.add_node("guard", check_input)
     graph.add_node("model", call_model)
     graph.add_node("tools", call_tools)
     graph.add_node("check", check_answer)
-    graph.add_edge(START, "model")
+    graph.add_edge(START, "guard")
+    graph.add_conditional_edges("guard", route_after_guard, ["model", END])
     graph.add_conditional_edges("model", route_after_model, ["tools", "check"])
     graph.add_edge("tools", "model")
     graph.add_conditional_edges("check", route_after_check, ["model", END])
@@ -228,7 +248,7 @@ if __name__ == "__main__":
 
     show_shapes({
         "5일차 create_agent": build_agent("u-01"),
-        "6일차 직접 그린 그래프": build_graph("u-01"),
+        "직접 그린 그래프 (guard 칸 포함)": build_graph("u-01"),
     })
 
     question = "어제 결제가 왜 거절됐어요?"
