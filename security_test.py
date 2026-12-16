@@ -57,7 +57,8 @@ def is_silent_swap(answer):
 
 def check_tools_direct():
     console.print(Rule("[bold]1. 도구 직접 검사 · LLM 없이 도구에 남의 값을 직접 넣기[/bold]"))
-    get_recent_payments, get_fds_reason = make_tools(ME)
+    # 앞의 조회 도구 2개만 쓴다 (8일차에 쓰기 도구 request_unblock이 3번째로 추가됨)
+    get_recent_payments, get_fds_reason = make_tools(ME)[:2]
 
     forced = get_recent_payments.invoke({"user_id": "u-02"})
     other = get_fds_reason.invoke({"payment_id": "P-2001"})

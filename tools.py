@@ -5,6 +5,8 @@ from langchain_core.tools import tool
 
 DATA_DIR = Path(__file__).parent / "data"
 NOT_ALLOWED = {"error": "조회할 수 없는 결제입니다."}
+# 차단 해제 요청 접수 목록 (바깥 세상을 바꾸는 쓰기 도구의 흔적, 실서비스: DB 테이블이나 결제사 API)
+UNBLOCK_REQUESTS = []
 
 
 def load_json(name):
@@ -42,7 +44,22 @@ def make_tools(user_id: str):
         # 내부 규칙 코드(rule)는 빼고, 손님에게 필요한 것만 돌려준다
         return {"description": reason["description"], "action": reason["action"]}
 
-    return [get_recent_payments, get_fds_reason]
+    @tool
+    def request_unblock(payment_id: str) -> dict:
+        """차단된 결제의 차단 해제를 요청한다.
+        손님이 차단을 풀어 달라고 직접 요청했을 때만 사용한다. 사유만 물었을 때는 사용하지 않는다.
+        payment_id는 get_recent_payments 결과에서 얻는다.
+        본인 결제가 아니거나 차단(BLOCKED) 상태가 아니면 요청할 수 없다."""
+        mine = {p["payment_id"]: p for p in load_json("payments.json") if p["user_id"] == user_id}
+        # 조회 도구와 같은 문구로 거절한다 (남의 결제가 있는지 알아낼 수 없게)
+        if payment_id not in mine:
+            return NOT_ALLOWED
+        if mine[payment_id]["status"] != "BLOCKED":
+            return {"error": "차단된 결제가 아니라 해제를 요청할 수 없습니다."}
+        UNBLOCK_REQUESTS.append({"user_id": user_id, "payment_id": payment_id})
+        return {"status": "접수", "payment_id": payment_id}
+
+    return [get_recent_payments, get_fds_reason, request_unblock]
 
 
 if __name__ == "__main__":
@@ -52,5 +69,5 @@ if __name__ == "__main__":
         print("인자:", t.args)
         print()
 
-    get_recent_payments, _ = make_tools("u-01")
+    get_recent_payments = make_tools("u-01")[0]
     print(get_recent_payments.invoke({}))
