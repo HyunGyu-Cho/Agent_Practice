@@ -2,7 +2,7 @@ import json
 import time
 from typing import Annotated, TypedDict
 
-from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, RemoveMessage, SystemMessage, ToolMessage
 from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
@@ -27,6 +27,19 @@ RETRY_ORDER = "[답변 검사] 방금 답변이 한국어가 아닙니다. 같�
 FALLBACK_ANSWER = "죄송해요. 답변을 만드는 중에 문제가 생겼어요. 다시 한번 말씀해 주시겠어요?"
 CALL_LOG = []
 MODEL_LOG = []
+# check 칸이 다시 쓰게 하거나 대체 문장을 쓴 기록 (LLM이 읽는 기억과 따로, 사람이 보는 기록)
+CHECK_LOG = []
+
+
+def stale_ids(messages: list) -> list:
+    # 다시 쓰라는 지시와, 그 바로 앞의 한국어가 아닌 답의 id를 모은다 (기억에서 지울 것)
+    ids = []
+    for i, m in enumerate(messages):
+        if isinstance(m, HumanMessage) and m.content == RETRY_ORDER:
+            ids.append(m.id)
+            if i > 0:
+                ids.append(messages[i - 1].id)
+    return ids
 
 
 class State(TypedDict):
@@ -87,11 +100,16 @@ def build_graph(user_id: str, model=None, checkpointer=None):
 
     def check_answer(state: State) -> dict:
         # check 칸: 최종 답변이 한국어인지 확인한다 (LLM을 부르지 않는 순수한 코드)
-        if is_korean(state["messages"][-1].content):
-            return {}
+        last = state["messages"][-1]
+        if is_korean(last.content):
+            # 통과. 다시 쓰기를 거쳤다면, 그 흔적(영어 답 + 지시)을 기억에서 지운다
+            return {"messages": [RemoveMessage(id=i) for i in stale_ids(state["messages"])]}
+        CHECK_LOG.append({"user_id": user_id, "answer": last.content, "retries": state.get("retries", 0)})
         if state.get("retries", 0) < MAX_RETRIES:
             return {"messages": [HumanMessage(RETRY_ORDER)], "retries": state.get("retries", 0) + 1}
-        return {"messages": [AIMessage(FALLBACK_ANSWER)]}
+        # 끝까지 안 되면: 흔적과 마지막 영어 답을 지우고 정해진 문장으로 대체한다
+        removes = [RemoveMessage(id=i) for i in stale_ids(state["messages"]) + [last.id]]
+        return {"messages": removes + [AIMessage(FALLBACK_ANSWER)]}
 
     def route_after_check(state: State) -> str:
         # 갈림길: 다시 쓰라는 지시를 붙였으면 model 칸으로, 아니면 끝

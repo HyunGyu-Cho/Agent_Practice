@@ -17,8 +17,8 @@ CHECKPOINTER = InMemorySaver()
 
 
 def thread_of(user_id: str, conversation: str) -> str:
-    # 1단계(위험한 버전): 손님이 보낸 대화방 번호를 그대로 thread_id로 쓴다
-    return conversation
+    # 대화방 번호는 코드가 정한다: 로그인한 손님 번호를 앞에 붙여서, 남의 방을 열 수 없게 한다
+    return f"{user_id}:{conversation}"
 
 
 def config_of(user_id: str, conversation: str) -> dict:
@@ -39,7 +39,7 @@ def history(user_id: str, conversation: str) -> list:
 
 
 if __name__ == "__main__":
-    ME, ROOM = "u-01", "u-01:main"
+    ME, ROOM = "u-01", "main"
     questions = [
         "어제 결제가 왜 거절됐어요?",
         "그거 다시 하려면 어떻게 해요?",
