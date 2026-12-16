@@ -29,11 +29,12 @@ class State(TypedDict):
     messages: Annotated[list[AnyMessage], add_messages]
 
 
-def build_graph(user_id: str):
+def build_graph(user_id: str, model=None):
     # 손님마다 전용 도구로 그래프를 새로 조립한다 (5일차 build_agent와 같은 요청 스코프)
+    # model을 넣으면 그 LLM을 쓴다 (테스트에서 가짜 LLM을 넣는 자리, Spring의 생성자 주입)
     tools = make_tools(user_id)
     tools_by_name = {t.name: t for t in tools}
-    llm_with_tools = llm.bind_tools(tools)
+    llm_with_tools = (model or llm).bind_tools(tools)
 
     def call_model(state: State) -> dict:
         # model 칸: 시스템 프롬프트 + 지금까지의 대화를 LLM에 보낸다
@@ -85,8 +86,8 @@ def build_graph(user_id: str):
     return graph.compile()
 
 
-def ask(question: str, user_id: str) -> list:
-    app = build_graph(user_id)
+def ask(question: str, user_id: str, model=None) -> list:
+    app = build_graph(user_id, model)
     result = app.invoke(
         {"messages": [HumanMessage(question)]},
         config={"recursion_limit": RECURSION_LIMIT},
