@@ -2,7 +2,7 @@ import json
 import time
 from typing import Annotated, TypedDict
 
-from langchain_core.messages import AnyMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
@@ -12,14 +12,19 @@ from rich.rule import Rule
 from rich.table import Table
 from rich.text import Text
 
+from guards import is_korean
 from llm import get_llm
 from step2_loop import SYSTEM_PROMPT
 from tools import make_tools
 
 console = Console()
 llm = get_llm()
-# model 칸 5번 + tools 칸 5번 = 5일차와 같은 상한
-RECURSION_LIMIT = 10
+# model 칸 5번 + tools 칸 5번 + check 칸 2번 + 다시 쓰는 model 칸 1번
+RECURSION_LIMIT = 13
+# check 칸 설정: 다시 쓰라고 몇 번까지 돌려보낼지, 끝까지 안 되면 손님에게 보낼 문장
+MAX_RETRIES = 1
+RETRY_ORDER = "[답변 검사] 방금 답변이 한국어가 아닙니다. 같은 내용을 한국어로 다시 작성하세요."
+FALLBACK_ANSWER = "죄송해요. 답변을 만드는 중에 문제가 생겼어요. 다시 한번 말씀해 주시겠어요?"
 CALL_LOG = []
 MODEL_LOG = []
 
@@ -27,11 +32,14 @@ MODEL_LOG = []
 class State(TypedDict):
     # 칸들이 같이 들고 다니는 상태. add_messages = "새 메시지는 덮어쓰지 말고 뒤에 붙여라"
     messages: Annotated[list[AnyMessage], add_messages]
+    # check 칸이 돌려보낸 횟수 (덮어쓰기: 칸이 숫자를 주면 그 값으로 바뀐다)
+    retries: int
 
 
-def build_graph(user_id: str, model=None):
+def build_graph(user_id: str, model=None, checkpointer=None):
     # 손님마다 전용 도구로 그래프를 새로 조립한다 (5일차 build_agent와 같은 요청 스코프)
     # model을 넣으면 그 LLM을 쓴다 (테스트에서 가짜 LLM을 넣는 자리, Spring의 생성자 주입)
+    # checkpointer를 넣으면 대화를 저장하고 이어 간다 (7일차, 안 넣으면 6일차와 같음)
     tools = make_tools(user_id)
     tools_by_name = {t.name: t for t in tools}
     llm_with_tools = (model or llm).bind_tools(tools)
@@ -72,24 +80,40 @@ def build_graph(user_id: str, model=None):
         return {"messages": results}
 
     def route_after_model(state: State) -> str:
-        # 갈림길: 요청서가 있으면 tools 칸으로, 없으면 끝
+        # 갈림길: 요청서가 있으면 tools 칸으로, 없으면 손님에게 보내기 전에 check 칸으로
         if state["messages"][-1].tool_calls:
             return "tools"
+        return "check"
+
+    def check_answer(state: State) -> dict:
+        # check 칸: 최종 답변이 한국어인지 확인한다 (LLM을 부르지 않는 순수한 코드)
+        if is_korean(state["messages"][-1].content):
+            return {}
+        if state.get("retries", 0) < MAX_RETRIES:
+            return {"messages": [HumanMessage(RETRY_ORDER)], "retries": state.get("retries", 0) + 1}
+        return {"messages": [AIMessage(FALLBACK_ANSWER)]}
+
+    def route_after_check(state: State) -> str:
+        # 갈림길: 다시 쓰라는 지시를 붙였으면 model 칸으로, 아니면 끝
+        if isinstance(state["messages"][-1], HumanMessage):
+            return "model"
         return END
 
     graph = StateGraph(State)
     graph.add_node("model", call_model)
     graph.add_node("tools", call_tools)
+    graph.add_node("check", check_answer)
     graph.add_edge(START, "model")
-    graph.add_conditional_edges("model", route_after_model, ["tools", END])
+    graph.add_conditional_edges("model", route_after_model, ["tools", "check"])
     graph.add_edge("tools", "model")
-    return graph.compile()
+    graph.add_conditional_edges("check", route_after_check, ["model", END])
+    return graph.compile(checkpointer=checkpointer)
 
 
 def ask(question: str, user_id: str, model=None) -> list:
     app = build_graph(user_id, model)
     result = app.invoke(
-        {"messages": [HumanMessage(question)]},
+        {"messages": [HumanMessage(question)], "retries": 0},
         config={"recursion_limit": RECURSION_LIMIT},
     )
     return result["messages"]
@@ -141,7 +165,9 @@ def show_messages(messages: list):
     for i, m in enumerate(messages, 1):
         kind = type(m).__name__
         calls = getattr(m, "tool_calls", [])
-        if kind == "HumanMessage":
+        if kind == "HumanMessage" and m.content == RETRY_ORDER:
+            title, color = "check 칸 · 다시 쓰라는 지시", "yellow"
+        elif kind == "HumanMessage":
             title, color = "손님", "white"
         elif kind == "ToolMessage":
             title, color = "도구 결과", "cyan"
